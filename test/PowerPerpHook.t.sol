@@ -299,4 +299,49 @@ contract PowerPerpHookTest is ForgeTest {
         BalanceDelta delta = swap(pricedKey, true, -1e18, ZERO_BYTES);
         assertEq(uint256(uint128(delta.amount1())), quoted, "a 0.30% key fee changes nothing: only swapFeeBps applies");
     }
+
+    function testFuzz_anExecutedRoundTripOnAHeavyPoolNeverPaysTheTrader(uint96 size, bool zeroForOne) public {
+        // Sell an amount into the 80/20 pool, then buy exactly that amount back: the trader must end with no more of
+        // either currency, however small the trade. Dust is where the power function's own error can pay.
+        uint256 amount = bound(size, 1, 20e18);
+        IERC20 tin = IERC20(Currency.unwrap(zeroForOne ? currency0 : currency1));
+        IERC20 tout = IERC20(Currency.unwrap(zeroForOne ? currency1 : currency0));
+        uint256 startIn = tin.balanceOf(address(this));
+        uint256 startOut = tout.balanceOf(address(this));
+        swap(heavyKey, zeroForOne, -int256(amount), ZERO_BYTES);
+        swap(heavyKey, !zeroForOne, int256(amount), ZERO_BYTES);
+        assertEq(tin.balanceOf(address(this)), startIn, "the input currency came back exactly");
+        assertLe(tout.balanceOf(address(this)), startOut, "the round trip paid the trader");
+    }
+
+    function test_aLaterDepositPaysAtLeastItsProRataShareOfBothReserves() public {
+        // Rounding a deposit down hands the depositor a fraction of a unit per side from everyone already in. Tiny
+        // per deposit, but the direction is wrong, so the amounts taken are rounded up instead.
+        swap(heavyKey, true, -3e18, ZERO_BYTES);
+        (uint256 r0, uint256 r1) = heavy.reserves();
+        uint256 supply = heavy.totalSupply();
+        uint256 before0 = IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 before1 = IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        uint256 sharesBefore = heavy.balanceOf(address(this));
+
+        heavy.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 1e12,
+                amount1Desired: 1e12,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+
+        uint256 minted = heavy.balanceOf(address(this)) - sharesBefore;
+        uint256 paid0 = before0 - IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 paid1 = before1 - IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        assertGt(minted, 0, "the deposit minted shares");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the shares are worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the shares are worth");
+    }
 }
