@@ -30,31 +30,41 @@ import {PowerPerpHook} from "src/hooks/PowerPerpHook.sol";
  * Salt mining is a view loop that never reaches the chain, but it does consume script gas; some chains need
  * `--gas-limit 30000000000` or it fails with `EvmError: OutOfGas` inside the miner.
  *
- * Requires `PRIVATE_KEY` in the environment (or `--account` / `--ledger`). Re-running is safe: a hook already
+ * Requires `WEIGHT0_BPS`, `SWAP_FEE_BPS`, `SHARE_NAME` and `SHARE_SYMBOL` in the environment: the pool's weight, swap
+ * fee and share token are constructor arguments that cannot change afterwards. For example:
+ *
+ *   WEIGHT0_BPS=8000 SWAP_FEE_BPS=30 SHARE_NAME="PowerPerp LP" SHARE_SYMBOL=PPERP-LP
+ *
+ * Also requires `PRIVATE_KEY` in the environment (or `--account` / `--ledger`). Re-running is safe: a hook already
  * deployed at its mined address is reported and skipped rather than redeployed.
  */
 contract DeployPowerPerp is Script {
     uint160 internal constant FLAGS = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
 
-    /// @notice Set before deploying: this is part of what the pool is, and it cannot change afterwards.
-    uint256 public _weight0Bps;
-
-    /// @notice Set before deploying: this is part of what the pool is, and it cannot change afterwards.
-    uint256 public _swapFeeBps;
-
-    /// @notice Set before deploying: this is part of what the pool is, and it cannot change afterwards.
-    string public shareName;
-
-    /// @notice Set before deploying: this is part of what the pool is, and it cannot change afterwards.
-    string public shareSymbol;
-
+    /// @notice Reads the pool's terms from `WEIGHT0_BPS` (the weight on currency0 in basis points, 1000 to 9000;
+    /// 5000 is the ordinary constant-product pool), `SWAP_FEE_BPS` (basis points, below 10000), `SHARE_NAME` and
+    /// `SHARE_SYMBOL` (the ERC-20 liquidity share token).
+    /// @dev These are part of what the pool is and cannot change after deployment, so they are supplied by whoever
+    /// deploys rather than baked into the script. The hook's constructor enforces the bounds.
+    function termsFromEnv()
+        public
+        view
+        returns (uint256 weight0Bps, uint256 swapFeeBps, string memory shareName, string memory shareSymbol)
+    {
+        weight0Bps = vm.envUint("WEIGHT0_BPS");
+        swapFeeBps = vm.envUint("SWAP_FEE_BPS");
+        shareName = vm.envString("SHARE_NAME");
+        shareSymbol = vm.envString("SHARE_SYMBOL");
+    }
 
     function run() external {
         IPoolManager manager = Chains.poolManager(block.chainid);
         require(address(manager) != address(0), "no Uniswap v4 PoolManager known for this chain");
 
+        (uint256 weight0Bps, uint256 swapFeeBps, string memory shareName, string memory shareSymbol) = termsFromEnv();
+
         bytes memory creationCode = type(PowerPerpHook).creationCode;
-        bytes memory constructorArgs = abi.encode(manager, _weight0Bps, _swapFeeBps, shareName, shareSymbol);
+        bytes memory constructorArgs = abi.encode(manager, weight0Bps, swapFeeBps, shareName, shareSymbol);
 
         (address predicted, bytes32 salt) =
             HookMiner.find(Chains.CREATE2_DEPLOYER, FLAGS, creationCode, constructorArgs);
@@ -69,7 +79,7 @@ contract DeployPowerPerp is Script {
         }
 
         vm.startBroadcast();
-        PowerPerpHook hook = new PowerPerpHook{salt: salt}(manager, _weight0Bps, _swapFeeBps, shareName, shareSymbol);
+        PowerPerpHook hook = new PowerPerpHook{salt: salt}(manager, weight0Bps, swapFeeBps, shareName, shareSymbol);
         vm.stopBroadcast();
 
         require(address(hook) == predicted, "mined address did not match the deployment");
