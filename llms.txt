@@ -1,12 +1,13 @@
 # power-perp
 
-> A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.
+> PowerPerp is a Uniswap v4 hook that replaces a pool's swap curve with a weighted geometric-mean curve (x^w * y^(1-w) = k), so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment; one hook serves one pool; no owner. Unaudited.
 
 power-perp is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/power-perp/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/power-perp/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/power-perp/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/power-perp/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/power-perp/blob/HEAD/README.md#where-it-does-not-help)

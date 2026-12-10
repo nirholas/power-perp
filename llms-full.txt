@@ -1,33 +1,44 @@
 # power-perp
 
-> A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.
+> PowerPerp is a Uniswap v4 hook that replaces a pool's swap curve with a weighted geometric-mean curve (x^w * y^(1-w) = k), so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment; one hook serves one pool; no owner. Unaudited.
 
 # PowerPerp
 
-**A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+PowerPerp is a Uniswap v4 hook that replaces a pool's swap curve with a weighted geometric-mean curve (`x^w * y^(1-w) = k`), so a liquidity provider picks how much of the price move they want instead of always getting the square root of it. The weight, swap fee and share token are fixed at deployment, one hook serves one pool, and it has no owner. Unaudited.
 
 - **Site:** https://power-perp.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/PowerPerpHook.sol`](src/hooks/PowerPerpHook.sol)
 - **Licence:** Apache-2.0
 
+## What it does
+
+| | |
+| --- | --- |
+| Curve | Weighted geometric mean `x^w * y^(1-w) = k`, `w` = `weight0Bps / 10000` on currency0. `5000` is the ordinary constant-product pool. |
+| Callbacks | `beforeInitialize`, `beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `beforeSwapReturnsDelta` (5 of 14). Mask `0x2a88`. |
+| Fee | One static fee, `swapFeeBps`, fixed at deployment. It stays in the reserves for providers; the hook keeps nothing for itself. |
+| Where the funds sit | In the hook, as ERC-6909 claims on the `PoolManager`. Providers hold an ERC-20 share token and burn it to withdraw pro rata. |
+| Pools served | Exactly one. The first pool that initializes with the hook binds it. |
+| Admin | None. No owner, pause, upgrade path or parameter setter in the contract. |
+
 ## How it works
 
-Providing to a constant-product pool is a position, and almost nobody picks it deliberately. Holding `x*y = k` against a price move gives a payoff proportional to the square root of the price, always, with no way to ask for more or less. A provider who is bullish and wants most of the upside, and a provider who wants to sit closer to stable, are handed the identical exposure and told it is a fee opportunity.
+Hold the weighted geometric mean constant, `x^w * y^(1-w) = k`, where `x` and `y` are the hook's reserves of currency0 and currency1 and `w` is the weight on currency0. A provider's value, measured in currency1, then moves with `price^w`, where `price` is currency0 priced in currency1. A test pins this: after a large trade the 80% pool's value follows the price move to the power 0.8 and the 50% pool's to the power 0.5, within the fee.
 
-The generalisation has been known since Balancer: hold the weighted geometric mean constant, x^w * y^(1-w) = k and the position's value moves with `price^(1-w)`. 5` that is the square root every constant-product pool gives. 8` the pool holds mostly currency0 and the provider keeps most of its move.
+- At `w = 0.5` that is the square root every constant-product pool gives.
+- At `w = 0.8` the pool holds mostly currency0 and the provider keeps most of its move.
+- At `w = 0.2` the pool is mostly currency1 and the provider is nearly flat to currency0.
 
-2` the pool is mostly currency1 and the provider is nearly flat to currency0. One parameter, and the provider's exposure is something they chose. The swap maths follows from the invariant.
+Selling `dx` of currency0 into the pool returns `dy = y * (1 - (x / (x + dx))^(w / (1 - w)))`. The exponent is a real number, so the maths runs in 60.18 fixed point on PRB Math's `pow`, and every quote rounds against the trader.
 
-18 fixed point. The exponent is a real number, not an integer, so this needs genuine `pow`; it uses PRB Math rather than an approximation, because a curve that is subtly wrong in the tail is a curve that pays somebody to find the tail. The reason this is worth having on v4 specifically: v4 pools are concentrated-liquidity pools, and concentration and weighting are different tools.
+The fee is charged on the unspecified side of the swap: it trims what the trader receives on an exact-input swap and is added to what the trader pays on an exact-output swap (rounded up). It joins the reserves, so providers earn it through their shares. `quote`, `quoteGross` and `quoteFee` return the numbers a swap will settle at.
 
-Concentration says where you are willing to quote. Weighting says what exposure you want while you quote. Nothing in v4 offers the second, and a hook that replaces the curve is the only place it can live.
+The hook replaces the swap in `beforeSwap`: it takes the whole specified amount, settles the quoted amount and returns a delta, so v4's own swap step has nothing left to price and the pool key's `fee` field is never charged. Liquidity does not use ticks. Providers call `addLiquidity` and `removeLiquidity` on the hook itself (the `PoolManager` path reverts with `LiquidityOnlyViaHook`), the first deposit mints the geometric mean of what it supplied (1000 shares locked in the hook for good), and later deposits are trimmed to the reserve ratio. Shares go to the account that called `addLiquidity`, so a router depositing for someone else receives them.
 
 ## Prior art
 
-Weighted geometric-mean pools are Balancer's, and have been since 2020. The Squared and power-perpetual submissions for v4 build leveraged products on top of a pool rather than changing the pool's own curve. Bringing the weighted invariant to v4 as a custom curve, so a provider can pick their exposure to the pair they are quoting, is the contribution here; the maths is deliberately the well-understood one rather than something new.
+Weighted geometric-mean pools are Balancer's, and have been since 2020. The contribution here is bringing the same invariant to Uniswap v4 as a custom curve behind a hook, so a provider can choose their exposure to the pair they quote. The maths is deliberately the well-understood one.
 
 ## Where it does not help
 
@@ -35,18 +46,49 @@ A weighted pool is more exposed to one side by construction, so a provider who p
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+The weight, fee and share token are constructor arguments, fixed for the life of the hook. Deploy one hook per pool, then initialize the pool with the hook's address in the key.
 
 ```solidity
-// This hook needs no configuration.
+// Weight 80% on currency0, 0.30% fee, ERC-20 share token "PowerPerp LP".
+PowerPerpHook hook = new PowerPerpHook{salt: salt}(poolManager, 8_000, 30, "PowerPerp LP", "PPERP-LP");
 
-poolManager.initialize(key, startingSqrtPriceX96);
+poolManager.initialize(key, startingSqrtPriceX96); // key.hooks = IHooks(address(hook))
+
+// Liquidity goes through the hook, not the PoolManager.
+hook.addLiquidity(
+    BaseCustomAccounting.AddLiquidityParams({
+        amount0Desired: 100e18,
+        amount1Desired: 100e18,
+        amount0Min: 0,
+        amount1Min: 0,
+        deadline: block.timestamp + 1,
+        tickLower: 0,
+        tickUpper: 0,
+        userInputSalt: bytes32(0)
+    })
+);
 ```
 
+On a live chain the hook address must carry the flag bits, so `script/Deploy.s.sol` mines a CREATE2 salt and reads the constructor arguments from the environment (see Deploy below). Swaps then go through any v4 router; read `hook.quote(zeroForOne, exactInput, amount)` first.
 
 ### Parameters
 
-This hook takes no per-pool configuration.
+| Parameter | Unit | Limits |
+| --- | --- | --- |
+| `weight0Bps` | Basis points of weight on currency0 (`5000` = 50%). | 1000 to 9000 inclusive, else `InvalidWeight()`. |
+| `swapFeeBps` | Basis points of the curve's quoted amount. | Below 10000, else `InvalidFee()`. Nothing else bounds it, so a deployer can set a fee of 99.99%. |
+| `shareName`, `shareSymbol` | Name and symbol of the ERC-20 liquidity share token. | Any strings. |
+
+The `sqrtPriceX96` passed to `initialize` is not read by the curve. The hook's price is its reserve ratio (`spotPrice()`, in 18 decimals), and a pool with no liquidity cannot be quoted (`NoLiquidity()`).
+
+## What it does not do
+
+- It does not serve more than one pool. A second `initialize` with the same hook reverts (`AlreadyInitialized`), so deploy one hook per pool.
+- It does not use ticks or ranges. There is no concentrated liquidity: the curve covers the whole price range.
+- It does not let the weight or fee change after deployment, and has no owner to change anything.
+- It does not take a fee for itself. The only fee is `swapFeeBps`, and it stays in the reserves.
+- It does not give a provider the constant-product exposure. A provider at a high weight is a directional bet on currency0 and loses more than a constant-product provider if that bet is wrong.
+- It does not make `addLiquidity` credit anyone but the caller. Shares are minted to `msg.sender`.
 
 ## What it reverts with
 
@@ -107,7 +149,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Foundry (the tests here run on 1.10.1), Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
 
 ## Deploy
 
@@ -119,14 +161,46 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
 ```
 
-Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
+Needs `PRIVATE_KEY`, `WEIGHT0_BPS`, `SWAP_FEE_BPS`, `SHARE_NAME` and `SHARE_SYMBOL` in the environment (copy `.env.example`) and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** It extends OpenZeppelin's `BaseCustomCurve` hook base and is tested against a real `PoolManager` (20 Foundry tests). No third party has reviewed it. Read "where it does not help" above before putting money behind it. Not affiliated with Uniswap Labs.
 
-Not affiliated with Uniswap Labs.
+## FAQ
 
-## Star History
+### What is a weighted pool and how is PowerPerp different from a normal Uniswap pool?
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/power-perp&type=Date)](https://www.star-history.com/#nirholas/power-perp&Date)
+A normal v4 pool is constant-product (`x * y = k`) inside concentrated ranges, which gives a provider a payoff proportional to the square root of the price. PowerPerp holds `x^w * y^(1-w)` constant instead, so the provider's value moves with `price^w`. The weight `w` is chosen when the hook is deployed.
+
+### Is this a perpetual futures product?
+
+No. Despite the name there is no leverage, funding rate, margin or liquidation in the contract. It is an AMM curve whose weight sets the provider's exposure to the price of currency0.
+
+### Which weight should I pick?
+
+`5000` reproduces the constant-product exposure. Above it you hold more currency0 and keep more of its move up or down; below it you are closer to flat against currency0. The contract accepts 1000 to 9000. The weight is a directional view: pick it as one.
+
+### Can one deployment serve several pools?
+
+No. The hook binds to the first pool that initializes with it and refuses a second one. Deploy one hook per pool, each with its own weight, fee and share token.
+
+### How do I add or remove liquidity?
+
+Call `addLiquidity` and `removeLiquidity` on the hook, not on the `PoolManager` (that path reverts with `LiquidityOnlyViaHook`). You receive ERC-20 shares at `msg.sender`, burn them to withdraw both tokens pro rata, and the first deposit locks 1000 shares in the hook permanently. `tickLower` and `tickUpper` are ignored.
+
+### Who gets the swap fee?
+
+Liquidity providers. The fee stays in the hook's reserves, so each share is worth more after a swap. The hook has no fee recipient and no owner.
+
+### Is it audited or deployed?
+
+It is unaudited, and nothing in this repository is a deployment: `hook.json` lists no deployed addresses. Deploy it yourself with `script/Deploy.s.sol`.
+
+### What does it cost in gas compared with a constant-product pool?
+
+More. Every quote evaluates a real-exponent `pow` in 60.18 fixed point. The contract's own notes put the difference at a few thousand gas per quote; this repository does not benchmark it.
+
+### How do I deploy it?
+
+Set `WEIGHT0_BPS`, `SWAP_FEE_BPS`, `SHARE_NAME` and `SHARE_SYMBOL` (see `.env.example`) plus `PRIVATE_KEY` and `RPC_URL`, then run `forge script script/Deploy.s.sol --rpc-url $RPC_URL` for a dry run and add `--broadcast --verify` to send it. `test/DeployScript.t.sol` proves the script's arguments are the ones the hook constructor accepts.

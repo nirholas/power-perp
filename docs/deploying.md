@@ -18,6 +18,12 @@ This hook needs `0x2a88` in those bits, from claiming:
 export PRIVATE_KEY=0x...
 export RPC_URL=https://mainnet.base.org
 
+# The pool's terms: constructor arguments, so they cannot change after deployment.
+export WEIGHT0_BPS=8000          # weight on currency0 in basis points, 1000 to 9000
+export SWAP_FEE_BPS=30           # basis points, below 10000, kept in the reserves
+export SHARE_NAME="PowerPerp LP" # the ERC-20 liquidity share token
+export SHARE_SYMBOL=PPERP-LP
+
 # Dry run. Mines the salt, prints the address, sends nothing.
 forge script script/Deploy.s.sol --rpc-url $RPC_URL
 

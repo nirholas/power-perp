@@ -2,7 +2,7 @@
   "name": "power-perp",
   "version": "1.0.0",
   "private": true,
-  "description": "A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.",
+  "description": "PowerPerp is a Uniswap v4 hook that replaces a pool's swap curve with a weighted geometric-mean curve (x^w * y^(1-w) = k), so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment; one hook serves one pool; no owner. Unaudited.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,15 +12,17 @@
   "keywords": [
     "uniswap",
     "uniswap-v4",
+    "uniswap-v4-hooks",
     "uniswap-hooks",
-    "defi",
     "amm",
-    "solidity",
-    "curve",
     "custom-curve",
-    "weighted",
-    "lp-economics",
-    "exposure"
+    "weighted-pool",
+    "balancer",
+    "geometric-mean",
+    "liquidity-provider",
+    "solidity",
+    "foundry",
+    "defi"
   ],
   "scripts": {
     "build": "node web/build.mjs",

@@ -17,7 +17,11 @@ PoolKey memory key = PoolKey({
 poolManager.initialize(key, startingSqrtPriceX96);
 ```
 
+The hook is deployed with its terms as constructor arguments: `new PowerPerpHook{salt: salt}(poolManager, 8_000, 30, "PowerPerp LP", "PPERP-LP")` is an 80% weight on currency0, a 0.30% fee and the share token's name and symbol. One hook serves one pool, and the pool key's `fee` field is never charged because the hook settles the swap itself; the fee is the hook's `swapFeeBps`. Liquidity goes through `hook.addLiquidity` and `hook.removeLiquidity`, not the `PoolManager`.
+
 ## From TypeScript
+
+`@hookforge/sdk` is not published to npm. Build it from a clone of [HookForge](https://github.com/nirholas/hookforge) (`npm run build -w @hookforge/registry -w @hookforge/sdk`).
 
 ```ts
 import {getHook, hookAddress, poolKeyFor, poolId} from "@hookforge/sdk";
