@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PowerPerp: A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it</title>
-<meta name="description" content="A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.">
+<title>PowerPerp: weighted-curve Uniswap v4 hook for providers</title>
+<meta name="description" content="A Uniswap v4 hook that swaps the pool curve for x^w * y^(1-w) = k, so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment. Unaudited.">
 <link rel="canonical" href="https://power-perp.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="PowerPerp">
 <meta property="og:title" content="PowerPerp">
-<meta property="og:description" content="A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.">
+<meta property="og:description" content="A Uniswap v4 hook that swaps the pool curve for x^w * y^(1-w) = k, so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment. Unaudited.">
 <meta property="og:url" content="https://power-perp.pages.dev/">
 <meta property="og:image" content="https://power-perp.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="PowerPerp">
-<meta name="twitter:description" content="A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.">
+<meta name="twitter:description" content="A Uniswap v4 hook that swaps the pool curve for x^w * y^(1-w) = k, so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment. Unaudited.">
 <meta name="twitter:image" content="https://power-perp.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"PowerPerp","description":"A pool with a weight, so a liquidity provider chooses how much of the move they want instead of always getting the square root of it.","url":"https://power-perp.pages.dev","codeRepository":"https://github.com/nirholas/power-perp","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"curve, custom-curve, weighted, lp-economics, exposure","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"PowerPerp","description":"A Uniswap v4 hook that swaps the pool curve for x^w * y^(1-w) = k, so a liquidity provider picks their exposure to the price move. Weight, fee and share token are fixed at deployment. Unaudited.","url":"https://power-perp.pages.dev","codeRepository":"https://github.com/nirholas/power-perp","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"curve, custom-curve, weighted, lp-economics, exposure","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -72,30 +72,40 @@
 
   <section class="shell">
     <h2 id="how">How it works</h2>
-      <p>Providing to a constant-product pool is a position, and almost nobody picks it deliberately. Holding `x*y = k` against a price move gives a payoff proportional to the square root of the price, always, with no way to ask for more or less. A provider who is bullish and wants most of the upside, and a provider who wants to sit closer to stable, are handed the identical exposure and told it is a fee opportunity.</p>
-      <p>The generalisation has been known since Balancer: hold the weighted geometric mean constant, x^w * y^(1-w) = k and the position's value moves with `price^(1-w)`. 5` that is the square root every constant-product pool gives. 8` the pool holds mostly currency0 and the provider keeps most of its move.</p>
-      <p>2` the pool is mostly currency1 and the provider is nearly flat to currency0. One parameter, and the provider's exposure is something they chose. The swap maths follows from the invariant.</p>
-      <p>18 fixed point. The exponent is a real number, not an integer, so this needs genuine `pow`; it uses PRB Math rather than an approximation, because a curve that is subtly wrong in the tail is a curve that pays somebody to find the tail. The reason this is worth having on v4 specifically: v4 pools are concentrated-liquidity pools, and concentration and weighting are different tools.</p>
-      <p>Concentration says where you are willing to quote. Weighting says what exposure you want while you quote. Nothing in v4 offers the second, and a hook that replaces the curve is the only place it can live.</p>
+      <p>The hook holds the weighted geometric mean constant, <code>x^w * y^(1-w) = k</code>, where <code>x</code> and <code>y</code> are its reserves of currency0 and currency1 and <code>w</code> is the weight on currency0. A provider's value, measured in currency1, then moves with <code>price^w</code>. A Foundry test pins that: after a large trade the 80% pool follows the price move to the power 0.8 and the 50% pool to the power 0.5.</p>
+      <ul>
+        <li>At <code>w = 0.5</code> that is the square root every constant-product pool gives.</li>
+        <li>At <code>w = 0.8</code> the pool holds mostly currency0 and the provider keeps most of its move.</li>
+        <li>At <code>w = 0.2</code> the pool is mostly currency1 and the provider is nearly flat to currency0.</li>
+      </ul>
+      <p>Selling <code>dx</code> of currency0 returns <code>dy = y * (1 - (x / (x + dx))^(w / (1 - w)))</code>, computed in 60.18 fixed point with PRB Math's <code>pow</code>, rounding against the trader. The fee is charged on the unspecified side and stays in the reserves. The hook replaces the swap in <code>beforeSwap</code>, so v4's own swap step has nothing left to price. There are no ticks: providers deposit both tokens through the hook and receive an ERC-20 share token. One hook serves exactly one pool.</p>
 
-    <div class="callout callout--prior"><h3>Prior art</h3><p>Weighted geometric-mean pools are Balancer's, and have been since 2020. The Squared and power-perpetual submissions for v4 build leveraged products on top of a pool rather than changing the pool's own curve. Bringing the weighted invariant to v4 as a custom curve, so a provider can pick their exposure to the pair they are quoting, is the contribution here; the maths is deliberately the well-understood one rather than something new.</p></div>
+    <div class="callout callout--prior"><h3>Prior art</h3><p>Weighted geometric-mean pools are Balancer's, and have been since 2020. The contribution here is bringing the same invariant to Uniswap v4 as a custom curve behind a hook, so a provider can choose their exposure to the pair they quote. The maths is deliberately the well-understood one.</p></div>
     <div class="callout callout--warn"><h3>Where it does not help</h3><p>A weighted pool is more exposed to one side by construction, so a provider who picks a high weight and is wrong about direction loses more than a constant-product provider would. That is the point of the parameter, not a defect, but it does mean the weight is a directional view and should be chosen as one. Gas is also higher than a constant-product pool: every quote evaluates a real-exponent `pow`, which costs a few thousand gas more than a multiply.</p></div>
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      The weight, fee and share token are constructor arguments, fixed for the life of the hook. Deploy one hook per
+      pool, then initialize the pool with the hook's address in the key. Liquidity goes through the hook
+      (<code>addLiquidity</code>, <code>removeLiquidity</code>), not the <code>PoolManager</code>.
     </p>
-    <pre><code>poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    
+    <pre><code>// Weight 80% on currency0, 0.30% fee, ERC-20 share token "PowerPerp LP".
+PowerPerpHook hook = new PowerPerpHook{salt: salt}(poolManager, 8_000, 30, "PowerPerp LP", "PPERP-LP");
+
+poolManager.initialize(key, startingSqrtPriceX96); // key.hooks = IHooks(address(hook))</code></pre>
 
     <h3>Parameters</h3>
-    <p>This hook takes no per-pool configuration.</p>
+    <table>
+      <thead><tr><th>Parameter</th><th>Unit</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td><code>weight0Bps</code></td><td>Basis points of weight on currency0 (<code>5000</code> = 50%)</td><td>1000 to 9000, else <code>InvalidWeight()</code></td></tr>
+        <tr><td><code>swapFeeBps</code></td><td>Basis points of the curve's quoted amount, kept in the reserves</td><td>Below 10000, else <code>InvalidFee()</code></td></tr>
+        <tr><td><code>shareName</code>, <code>shareSymbol</code></td><td>ERC-20 liquidity share token</td><td>Any strings</td></tr>
+      </tbody>
+    </table>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("power-perp");
@@ -162,8 +172,8 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify</code><
     <div class="callout callout--warn">
       <h3>Status</h3>
       <p>
-        <strong>Unaudited.</strong> Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against
-        a real <code>PoolManager</code>. No third party has reviewed it. Read "where it does not help" above before
+        <strong>Unaudited.</strong> It extends OpenZeppelin's <code>BaseCustomCurve</code> hook base and is tested against
+        a real <code>PoolManager</code> (20 Foundry tests). No third party has reviewed it. Read "where it does not help" above before
         putting money behind it. Not affiliated with Uniswap Labs.
       </p>
     </div>
